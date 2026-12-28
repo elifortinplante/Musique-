@@ -20,9 +20,11 @@
   button { background: none; cursor: pointer; transition: transform .12s, background .2s; }
   button:active { transform: scale(.95); }
   svg { width: 1.2em; height: 1.2em; fill: currentColor; display: block; margin: auto; }
-  header { display: grid; grid-template-columns: 48px 1fr 48px; align-items: center; margin-bottom: 24px; }
+  header { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-bottom: 24px; }
+  header h1 { flex: 1; min-width: 0; }
+  header .round { flex: none; }
   h1 { text-align: center; font-size: 24px; font-weight: 800; letter-spacing: -.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hello { text-align: left; font-size: 32px; margin-bottom: 20px; }
+  .hello { text-align: left; font-size: 32px; }
   h2 { font-size: 26px; font-weight: 800; letter-spacing: -.5px; }
   .round { width: 44px; height: 44px; border-radius: 50%; font-size: 22px; }
   .main-btn { display: block; width: 100%; padding: 16px; border-radius: 999px; background: #fff; color: #000; font-weight: 700; }
@@ -50,10 +52,39 @@
   #mini { position: fixed; left: 10px; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom)); max-width: 520px; margin: auto; }
   #mini .card { background: #1c1c1f; padding: 8px; }
   #mini .name { padding-left: 4px; }
+  #timer { flex: none; min-width: 44px; height: 44px; padding: 0 8px; border-radius: 999px; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #timer.on { font-size: 15px; background: #1c1c1f; }
+  #timer[hidden] { display: none; }
+  #sheet { position: fixed; inset: 0; z-index: 5; background: rgba(0,0,0,.6); display: flex; align-items: flex-end; }
+  #sheet[hidden] { display: none; }
+  .panel { width: 100%; max-width: 520px; margin: auto auto 0; background: #1c1c1f; border-radius: 24px 24px 0 0; padding: 20px 20px calc(20px + env(safe-area-inset-bottom)); }
+  .wheels { display: flex; justify-content: center; gap: 12px; margin: 16px 0; position: relative; }
+  .wheels::before { content: ""; position: absolute; left: 0; right: 0; top: 80px; height: 40px; border-radius: 10px; background: rgba(255,255,255,.1); pointer-events: none; }
+  .column { display: flex; align-items: center; gap: 8px; }
+  .wheel { height: 200px; width: 64px; overflow-y: scroll; scroll-snap-type: y mandatory; padding: 80px 0; scrollbar-width: none; overscroll-behavior: contain; text-align: center; font-size: 22px;
+    -webkit-mask-image: linear-gradient(transparent, #000 35%, #000 65%, transparent); mask-image: linear-gradient(transparent, #000 35%, #000 65%, transparent); }
+  .wheel::-webkit-scrollbar { display: none; }
+  .wheel div { height: 40px; line-height: 40px; scroll-snap-align: center; }
+  .actions { display: flex; gap: 10px; }
+  .actions button, #stop { flex: 1; padding: 14px; border-radius: 999px; background: rgba(255,255,255,.08); font-weight: 700; }
+  .actions #ok { background: #fff; color: #000; }
+  #stop { width: 100%; margin-top: 10px; }
+  #stop[hidden] { display: none; }
 </style>
 </head>
 <body>
 <main id="app"></main>
+<div id="sheet" hidden>
+  <div class="panel">
+    <h2 class="center">Arrêter la musique dans</h2>
+    <div class="wheels">
+      <div class="column"><div class="wheel" id="hours"></div><span>h</span></div>
+      <div class="column"><div class="wheel" id="minutes"></div><span>min</span></div>
+    </div>
+    <div class="actions"><button type="button" id="cancel">Annuler</button><button type="button" id="ok">OK</button></div>
+    <button type="button" id="stop">Désactiver le minuteur</button>
+  </div>
+</div>
 <div id="mini"></div>
 <input type="file" id="picker" accept="audio/*,video/mp4,.mp3,.mp4,.m4a" multiple hidden>
 
@@ -133,6 +164,8 @@ const ICONS = {
 const icon = (b, name) => { b.innerHTML = ICONS[name]; return b; };
 const playIcon = () => audio.paused ? 'play' : 'pause';
 
+const timerButton = el('button', { type: 'button', id: 'timer', textContent: '⏱️', ariaLabel: "Minuteur d'arrêt" });
+
 /* ---------- Pages ---------- */
 async function render() {
   const mine = ++renderId;
@@ -146,6 +179,7 @@ async function render() {
   coverURLs.forEach(URL.revokeObjectURL);
   coverURLs = [];
   app.replaceChildren(...build());
+  tick();
   drawMini();
 }
 
@@ -178,7 +212,7 @@ async function homePage() {
       );
       return card;
     });
-    return [el('h1', { className: 'hello', textContent: 'Ma Musique' }), create, zone, ...cards];
+    return [el('header', {}, el('h1', { className: 'hello', textContent: 'Ma Musique' }), timerButton), create, zone, ...cards];
   };
 }
 
@@ -190,6 +224,7 @@ async function playlistPage(id) {
     el('header', {},
       btn('←', 'round', () => go('#/'), 'Retour'),
       el('h1', { textContent: list.name }),
+      timerButton,
       btn('+', 'round', () => { picker.dataset.playlist = id; picker.click(); }, 'Ajouter des musiques')),
     ...(songs.length ? songs.map(song => {
       const open = btn('', 'name', () => { queue = songs; history_ = []; play(song); go('#/s/' + song.id); }, song.title);
@@ -221,7 +256,7 @@ function playerPage() {
     return [
       el('header', {},
         btn('←', 'round', () => back('#/p/' + song.playlistId), 'Retour'),
-        el('span'), el('span')),
+        el('h1'), timerButton),
       cover(song, true),
       el('div', { className: 'center' },
         el('h2', { textContent: song.title }),
@@ -304,6 +339,7 @@ audio.onplay = audio.onpause = () => {
   drawMini();
 };
 audio.onended = () => {
+  if (endsAt && Date.now() >= endsAt) return tick();
   if (mode === 'boucle') { audio.currentTime = 0; audio.play(); }
   else next();
 };
@@ -476,6 +512,60 @@ picker.onchange = async () => {
   }
   render();
 };
+
+/* ---------- Minuteur d'arrêt ---------- */
+const $ = id => document.getElementById(id);
+let endsAt = 0;
+try { endsAt = Number(localStorage.getItem('minuteur')) || 0; } catch {}
+if (endsAt < Date.now()) endsAt = 0;
+
+function fillWheel(wheel, count) {
+  for (let i = 0; i < count; i++)
+    wheel.append(el('div', { textContent: i, onclick: () => wheel.scrollTo({ top: i * 40, behavior: 'smooth' }) }));
+}
+fillWheel($('hours'), 24);
+fillWheel($('minutes'), 60);
+const picked = wheel => Math.round(wheel.scrollTop / 40);
+
+function setTimer(time) {
+  endsAt = time;
+  try { localStorage.setItem('minuteur', time); } catch {}
+  tick();
+}
+function tick() {
+  if (endsAt && Date.now() >= endsAt) {
+    audio.pause();
+    endsAt = 0;
+  }
+  const home = !/^#\/[ps]\//.test(location.hash);
+  const button = timerButton;
+  button.hidden = !endsAt && !home;
+  button.classList.toggle('on', !!endsAt);
+  if (!endsAt) { button.textContent = '⏱️'; return; }
+  const t = Math.ceil((endsAt - Date.now()) / 1000);
+  const two = n => String(n).padStart(2, '0');
+  const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60;
+  button.textContent = '⏱️ ' + (h ? h + ':' + two(m) : m) + ':' + two(t % 60);
+}
+timerButton.onclick = () => {
+  const left = endsAt ? Math.ceil((endsAt - Date.now()) / 60000) : 30;
+  $('sheet').hidden = false;
+  $('stop').hidden = !endsAt;
+  $('hours').scrollTop = Math.floor(left / 60) * 40;
+  $('minutes').scrollTop = (left % 60) * 40;
+};
+const closeSheet = () => { $('sheet').hidden = true; };
+$('cancel').onclick = closeSheet;
+$('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
+$('stop').onclick = () => { setTimer(0); closeSheet(); };
+$('ok').onclick = () => {
+  const minutes = picked($('hours')) * 60 + picked($('minutes'));
+  setTimer(minutes ? Date.now() + minutes * 60000 : 0);
+  closeSheet();
+};
+setInterval(tick, 500);
+audio.addEventListener('timeupdate', tick);   // continue même écran verrouillé
+tick();
 
 /* ---------- Démarrage ---------- */
 window.onhashchange = render;
