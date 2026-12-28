@@ -328,7 +328,9 @@ async function readID3(file) {                      // fichiers MP3
   if (ascii(h.slice(0, 3)) !== 'ID3') return info;
   const version = h[3];
   const size = (h[6] << 21) | (h[7] << 14) | (h[8] << 7) | h[9];
-  const d = await bytes(file, 10, 10 + size);
+  let d = await bytes(file, 10, 10 + size);
+  const resync = a => a.filter((x, i) => !(x === 0 && a[i - 1] === 0xFF));
+  if (version < 4 && h[5] & 0x80) d = resync(d);
   const idLen = version === 2 ? 3 : 4, headLen = version === 2 ? 6 : 10;
   let p = 0;
   if (h[5] & 0x40) p = version === 4 ? u32(d, 0) : u32(d, 0) + 4;
@@ -337,7 +339,11 @@ async function readID3(file) {                      // fichiers MP3
     const n = version === 2 ? (d[p + 3] << 16) | (d[p + 4] << 8) | d[p + 5]
       : version === 4 ? (d[p + 4] << 21) | (d[p + 5] << 14) | (d[p + 6] << 7) | d[p + 7]
       : u32(d, p + 4);
-    const f = d.slice(p + headLen, p + headLen + n);
+    let f = d.slice(p + headLen, p + headLen + n);
+    if (version === 4) {
+      if (d[p + 9] & 1) f = f.slice(4);
+      if (d[p + 9] & 2) f = resync(f);
+    }
     if (id === 'TIT2' || id === 'TT2') info.title = decode(f.slice(1), f[0]);
     if (id === 'TPE1' || id === 'TP1') info.artist = decode(f.slice(1), f[0]);
     if (id === 'APIC' || id === 'PIC') {
@@ -386,14 +392,72 @@ async function readMP4(file) {                      // fichiers MP4 / M4A
   return info;
 }
 
+/* ---------- Image tirée de la vidéo (MP4 sans pochette) ---------- */
+function videoFrame(file) {
+  return new Promise(done => {
+    const v = document.createElement('video');
+    const url = URL.createObjectURL(file.slice(0, file.size, 'video/mp4'));
+    let finished = false;
+    const finish = blob => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      v.removeAttribute('src');
+      v.load();
+      URL.revokeObjectURL(url);
+      done(blob);
+    };
+    const timer = setTimeout(() => finish(null), 8000);
+    const draw = () => {
+      const side = Math.min(v.videoWidth, v.videoHeight);
+      if (!side) return finish(null);            // fichier sans image
+      const c = document.createElement('canvas');
+      c.width = c.height = Math.min(side, 600);
+      c.getContext('2d').drawImage(v, (v.videoWidth - side) / 2, (v.videoHeight - side) / 2, side, side, 0, 0, c.width, c.height);
+      c.toBlob(finish, 'image/jpeg', 0.85);
+    };
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = 'auto';
+    v.onerror = () => finish(null);
+    v.onloadeddata = () => {
+      if (!v.videoWidth) return finish(null);
+      v.onseeked = draw;
+      v.currentTime = Math.min(1, (v.duration || 2) / 2);
+      v.pause();
+    };
+    v.src = url;
+    v.play().catch(() => {});                    // nécessaire sur iPhone
+  });
+}
+
+async function readInfo(file) {
+  let info = {};
+  try {
+    const mp3 = /\.mp3$/i.test(file.name) || file.type === 'audio/mpeg';
+    info = mp3 ? await readID3(file) : await readMP4(file);
+    if (!info.cover && !mp3) info.cover = await videoFrame(file);
+  } catch (e) { console.warn(e); }
+  return info;
+}
+
+// Ajoute les images aux musiques déjà enregistrées
+async function addMissingCovers() {
+  for (const song of await getAll('songs')) {
+    if (song.cover || song.coverChecked) continue;
+    const { cover } = await readInfo(song.file);
+    if (!await get('songs', song.id)) continue;  // supprimée entre-temps
+    await put('songs', { ...song, cover: cover || null, coverChecked: true });
+    if (cover && !document.querySelector('input[type=text]')) render();
+  }
+}
+
 picker.onchange = async () => {
   const playlistId = Number(picker.dataset.playlist);
   const files = [...picker.files];
   picker.value = '';
   for (const file of files) {
-    let info = {};
-    try { info = /\.mp3$/i.test(file.name) || file.type === 'audio/mpeg' ? await readID3(file) : await readMP4(file); }
-    catch (e) { console.warn(e); }
+    const info = await readInfo(file);
     // Sans informations dans le fichier : on lit « Chanteur - Titre » dans son nom
     const base = file.name.replace(/\.[^.]+$/, '');
     const parts = base.split(' - ');
@@ -415,7 +479,7 @@ picker.onchange = async () => {
 
 /* ---------- Démarrage ---------- */
 window.onhashchange = render;
-openDB().then(d => { db = d; render(); })
+openDB().then(d => { db = d; render(); addMissingCovers().catch(console.warn); })
   .catch(() => app.textContent = 'Stockage local indisponible (navigation privée ?).');
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.warn);
