@@ -75,6 +75,12 @@
   .actions #ok { background: #fff; color: #000; }
   #stop { width: 100%; margin-top: 10px; }
   #stop[hidden] { display: none; }
+  #choose { position: fixed; inset: 0; z-index: 4; background: rgba(0,0,0,.6); display: flex; }
+  .choices { max-height: 50vh; overflow-y: auto; margin: 14px 0; }
+  .choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 4px; }
+  .choice span { min-width: 0; overflow: hidden; }
+  .choice input { width: 24px; height: 24px; flex: none; accent-color: #fff; }
+  .actions .ok { background: #fff; color: #000; }
 </style>
 </head>
 <body>
@@ -174,9 +180,10 @@ const timerButton = el('button', { type: 'button', id: 'timer', textContent: '�
 /* ---------- Pages ---------- */
 async function render() {
   const mine = ++renderId;
-  const [, page, id] = location.hash.split('/');
+  const [, page, id, sub] = location.hash.split('/');
   let build;
   if (page === 'p') build = await playlistPage(Number(id));
+  else if (page === 'a') build = await albumPage(Number(id), Number(sub));
   else if (page === 's') build = playerPage();
   else build = await homePage();
   if (mine !== renderId) return;          // une page plus récente a été demandée
@@ -221,28 +228,127 @@ async function homePage() {
   };
 }
 
+let tab = 'tous';
+
+function songCard(song, songs, remove, label) {
+  const open = btn('', 'name', () => { queue = songs; history_ = []; play(song); go('#/s/' + song.id); }, song.title);
+  open.append(
+    el('div', { textContent: song.title }),
+    el('div', { className: 'pale', textContent: song.artist }));
+  return el('div', { className: 'card' }, cover(song), open, btn('−', 'round', remove, label));
+}
+const emptyText = text => el('p', { className: 'empty', textContent: text });
+
+// Liste à cocher : seulement les musiques qui ne sont dans aucun album
+async function chooseSongs(playlistId, album) {
+  const free = (await songsOf(playlistId)).filter(s => !s.albumId);
+  const boxes = free.map(song => {
+    const box = el('input', { type: 'checkbox', value: song.id });
+    return el('label', { className: 'choice' },
+      el('span', {}, el('div', { textContent: song.title }), el('div', { className: 'pale', textContent: song.artist })), box);
+  });
+  const close = () => { sheet.remove(); window.removeEventListener('hashchange', close); };
+  const ok = btn('OK', 'ok', async () => {
+    for (const box of sheet.querySelectorAll('input:checked')) {
+      const song = await get('songs', Number(box.value));
+      if (song) await put('songs', { ...song, albumId: album.id });
+    }
+    close();
+    render();
+  });
+  const sheet = el('div', { id: 'choose' }, el('div', { className: 'panel' },
+    el('h2', { className: 'center', textContent: album.name }),
+    el('div', { className: 'choices' }, ...(boxes.length ? boxes : [emptyText('Aucune musique disponible.')])),
+    el('div', { className: 'actions' }, btn('Annuler', '', close), ok)));
+  window.addEventListener('hashchange', close);
+  document.body.append(sheet);
+}
+
 async function playlistPage(id) {
   const list = await get('playlists', id);
   if (!list) return null;
   const songs = await songsOf(id);
-  return () => [
-    el('header', {},
-      btn('←', 'round', () => go('#/'), 'Retour'),
-      el('h1', { textContent: list.name }),
-      timerButton,
-      btn('+', 'round', () => { picker.dataset.playlist = id; picker.click(); }, 'Ajouter des musiques')),
-    ...(songs.length ? songs.map(song => {
-      const open = btn('', 'name', () => { queue = songs; history_ = []; play(song); go('#/s/' + song.id); }, song.title);
-      open.append(
-        el('div', { textContent: song.title }),
-        el('div', { className: 'pale', textContent: song.artist }));
-      return el('div', { className: 'card' }, cover(song), open,
-        btn('−', 'round', async () => {
+  const albums = list.albums || [];
+  const saveAlbums = async next => {
+    const saved = await get('playlists', id);
+    await put('playlists', { ...saved, albums: next });
+  };
+  return () => {
+    const zone = el('div');
+    const tabBtn = (value, text) => btn(text, tab === value ? 'on' : '', () => { tab = value; render(); });
+    const add = tab === 'tous'
+      ? btn('+', 'round', () => { picker.dataset.playlist = id; picker.click(); }, 'Ajouter des musiques')
+      : btn('+', 'round', () => {
+          const album = { id: Date.now(), name: '' };
+          const form = nameForm('', async name => {
+            album.name = name;
+            await saveAlbums([...albums, album]);
+            await chooseSongs(id, album);
+          });
+          form.firstChild.placeholder = "Nom de l'album";
+          zone.replaceChildren(form);
+          form.firstChild.focus();
+        }, 'Créer un album');
+    const rows = tab === 'tous'
+      ? songs.map(song => songCard(song, songs, async () => {
           if (!confirm(`Supprimer « ${song.title} » ?`)) return;
           await removeSong(song);
           render();
-        }, 'Supprimer la musique'));
-    }) : [el('p', { className: 'empty', textContent: 'Appuie sur + pour ajouter des musiques.' })])
+        }, 'Supprimer la musique'))
+      : albums.map(album => {
+          const card = el('div', { className: 'card' });
+          const open = btn('', 'name', () => go(`#/a/${id}/${album.id}`), album.name);
+          const count = songs.filter(s => s.albumId === album.id).length;
+          open.append(el('div', { textContent: album.name }),
+            el('div', { className: 'pale', textContent: count + (count > 1 ? ' musiques' : ' musique') }));
+          card.append(
+            el('div', { className: 'cover', textContent: '💿' }),
+            open,
+            btn('✏️', 'icon', () => {
+              const form = nameForm(album.name, name => saveAlbums(albums.map(a => a.id === album.id ? { ...a, name } : a)));
+              form.firstChild.placeholder = "Nom de l'album";
+              card.replaceChildren(form);
+              form.firstChild.focus();
+            }, "Renommer l'album"),
+            btn('🗑️', 'icon', async () => {
+              if (!confirm(`Supprimer l'album « ${album.name} » ? Les musiques restent dans la playlist.`)) return;
+              for (const song of await songsOf(id))
+                if (song.albumId === album.id) await put('songs', { ...song, albumId: null });
+              await saveAlbums(albums.filter(a => a.id !== album.id));
+              render();
+            }, "Supprimer l'album"));
+          return card;
+        });
+    return [
+      el('header', {},
+        btn('←', 'round', () => go('#/'), 'Retour'),
+        el('h1', { textContent: list.name }),
+        timerButton,
+        add),
+      el('div', { className: 'modes' }, tabBtn('tous', 'Toutes les musiques'), tabBtn('albums', 'Albums')),
+      zone,
+      ...(rows.length ? rows : [emptyText(tab === 'tous' ? 'Appuie sur + pour ajouter des musiques.' : 'Appuie sur + pour créer un album.')])
+    ];
+  };
+}
+
+async function albumPage(playlistId, albumId) {
+  const list = await get('playlists', playlistId);
+  const album = list && (list.albums || []).find(a => a.id === albumId);
+  if (!album) return null;
+  const songs = (await songsOf(playlistId)).filter(s => s.albumId === albumId);
+  return () => [
+    el('header', {},
+      btn('←', 'round', () => go('#/p/' + playlistId), 'Retour'),
+      el('h1', { textContent: album.name }),
+      timerButton,
+      btn('+', 'round', () => chooseSongs(playlistId, album), "Ajouter à l'album")),
+    ...(songs.length ? songs.map(song => songCard(song, songs, async () => {
+      if (!confirm(`Retirer « ${song.title} » de l'album ? Elle reste dans la playlist.`)) return;
+      const saved = await get('songs', song.id);
+      await put('songs', { ...saved, albumId: null });
+      render();
+    }, "Retirer de l'album")) : [emptyText('Appuie sur + pour ajouter des musiques.')])
   ];
 }
 
@@ -622,7 +728,7 @@ function tick() {
     audio.pause();
     endsAt = 0;
   }
-  const home = !/^#\/[ps]\//.test(location.hash);
+  const home = !/^#\/[aps]\//.test(location.hash);
   const button = timerButton;
   button.hidden = !endsAt && !home;
   button.classList.toggle('on', !!endsAt);
