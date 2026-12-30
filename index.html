@@ -360,8 +360,7 @@ function artistLine(song) {
       if (!saved) return;
       await put('songs', { ...saved, artist });
       song.artist = artist;
-      if (current && current.id === song.id && 'mediaSession' in navigator)
-        navigator.mediaSession.metadata = new MediaMetadata({ title: song.title, artist });
+      if (current && current.id === song.id) showOnLockScreen(song);
     });
     form.firstChild.placeholder = "Nom de l'artiste";
     line.replaceWith(form);
@@ -395,8 +394,7 @@ async function updateSong(song, changes) {
   if (!saved) return;
   await put('songs', { ...saved, ...changes });
   Object.assign(song, changes);
-  if (current && current.id === song.id && 'mediaSession' in navigator)
-    navigator.mediaSession.metadata = new MediaMetadata({ title: song.title, artist: song.artist });
+  if (current && current.id === song.id) showOnLockScreen(song);
 }
 function titleLine(song) {
   const line = el('h2', { textContent: song.title });
@@ -479,8 +477,19 @@ function play(song) {
   audioURL = URL.createObjectURL(song.file);
   audio.src = audioURL;
   audio.play().catch(() => {});
-  if ('mediaSession' in navigator)
-    navigator.mediaSession.metadata = new MediaMetadata({ title: song.title, artist: song.artist });
+  showOnLockScreen(song);
+}
+// Titre, artiste et image sur l'écran verrouillé
+let artURL = null;
+function showOnLockScreen(song) {
+  if (!('mediaSession' in navigator)) return;
+  if (artURL) URL.revokeObjectURL(artURL);
+  artURL = song.cover ? URL.createObjectURL(song.cover) : null;
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: song.title,
+    artist: song.artist,
+    artwork: artURL ? [{ src: artURL, sizes: '512x512', type: song.cover.type || 'image/jpeg' }] : []
+  });
 }
 function toggle() { audio.paused ? audio.play().catch(() => {}) : audio.pause(); }
 function show(song) {
