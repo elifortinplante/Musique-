@@ -40,6 +40,9 @@
   .cover img { width: 100%; height: 100%; object-fit: cover; }
   .cover.big { width: min(100%, 340px); height: auto; aspect-ratio: 1; margin: 0 auto 28px; border-radius: 22px; font-size: 100px; }
   .center { text-align: center; }
+  .long { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: transform .15s, opacity .15s; }
+  .long img { pointer-events: none; -webkit-touch-callout: none; }
+  .long.held { transform: scale(.96); opacity: .6; }
   .artist { padding: 6px 16px; max-width: 100%; }
   .center input { text-align: center; }
   .empty { text-align: center; color: #a2a2aa; margin-top: 48px; }
@@ -261,6 +264,67 @@ function artistLine(song) {
   return line;
 }
 
+// Clic long : l'action part quand on relâche (l'iPhone l'exige pour ouvrir le clavier ou les photos)
+function longPress(node, action) {
+  let start = 0, x = 0, y = 0, timer;
+  const cancel = () => { start = 0; clearTimeout(timer); node.classList.remove('held'); };
+  node.classList.add('long');
+  node.onpointerdown = e => {
+    cancel();
+    start = Date.now(); x = e.clientX; y = e.clientY;
+    timer = setTimeout(() => node.classList.add('held'), 500);
+  };
+  node.onpointermove = e => { if (Math.hypot(e.clientX - x, e.clientY - y) > 12) cancel(); };
+  node.onpointerup = () => {
+    const long = start && Date.now() - start >= 500;
+    cancel();
+    if (long) action();
+  };
+  node.onpointercancel = node.onpointerleave = cancel;
+  node.oncontextmenu = e => e.preventDefault();
+  return node;
+}
+async function updateSong(song, changes) {
+  const saved = await get('songs', song.id);
+  if (!saved) return;
+  await put('songs', { ...saved, ...changes });
+  Object.assign(song, changes);
+  if (current && current.id === song.id && 'mediaSession' in navigator)
+    navigator.mediaSession.metadata = new MediaMetadata({ title: song.title, artist: song.artist });
+}
+function titleLine(song) {
+  const line = el('h2', { textContent: song.title });
+  return longPress(line, () => {
+    const form = nameForm(song.title, title => updateSong(song, { title }));
+    form.firstChild.placeholder = 'Nom de la musique';
+    line.replaceWith(form);
+    form.firstChild.focus();
+  });
+}
+const photoPicker = el('input', { type: 'file', accept: 'image/*' });
+function choosePhoto(song) {
+  photoPicker.onchange = async () => {
+    const file = photoPicker.files[0];
+    photoPicker.value = '';
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const side = Math.min(img.naturalWidth, img.naturalHeight);
+      const c = document.createElement('canvas');
+      c.width = c.height = Math.min(side, 600);        // recadrée en carré
+      c.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, c.width, c.height);
+      const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.85));
+      await updateSong(song, { cover: blob, coverChecked: true });
+      render();
+    } catch { alert("Impossible d'utiliser cette image."); }
+    finally { URL.revokeObjectURL(url); }
+  };
+  photoPicker.click();
+}
+
 function playerPage() {
   if (!current) return null;
   return () => {
@@ -277,9 +341,9 @@ function playerPage() {
       el('header', {},
         btn('←', 'round', () => back('#/p/' + song.playlistId), 'Retour'),
         el('h1'), timerButton),
-      cover(song, true),
+      longPress(cover(song, true), () => choosePhoto(song)),
       el('div', { className: 'center' },
-        el('h2', { textContent: song.title }),
+        titleLine(song),
         artistLine(song)),
       seek,
       el('div', { className: 'times' }, el('span', { id: 'now' }), el('span', { id: 'total' })),
@@ -504,7 +568,7 @@ async function addMissingCovers() {
     const { cover } = await readInfo(song.file);
     const saved = await get('songs', song.id);
     if (!saved) continue;                        // supprimée entre-temps
-    await put('songs', { ...saved, cover: cover || null, coverChecked: true });
+    await put('songs', { ...saved, cover: saved.cover || cover || null, coverChecked: true });
     if (cover && !document.querySelector('input[type=text]')) render();
   }
 }
